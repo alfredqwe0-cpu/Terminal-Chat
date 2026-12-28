@@ -1,8 +1,9 @@
-
 from flask import Flask, render_template_string, request, jsonify
 from datetime import datetime
 import platform
-import os
+import threading
+import webview
+from werkzeug.serving import make_server
 
 app = Flask(__name__)
 
@@ -108,7 +109,6 @@ input {
 
 <body>
 <div class="terminal">
-
     <div class="top">
         <div class="dot red"></div>
         <div class="dot yellow"></div>
@@ -117,10 +117,9 @@ input {
     </div>
 
     <div class="screen" id="screen">
-
         <div class="welcome">
             PYTERMINAL v1.0<br>
-            Welcome to your web terminal.<br>
+            Welcome to your desktop terminal.<br>
             Type 'help' to see commands.
         </div>
 
@@ -130,7 +129,6 @@ input {
             <span class="prompt">admin@macOS:~$</span>
             <input id="command" autofocus autocomplete="off">
         </div>
-
     </div>
 </div>
 
@@ -146,6 +144,7 @@ input.addEventListener("keydown", async function(e) {
 
     if (e.key === "ArrowUp") {
         e.preventDefault();
+
         if (index > 0) {
             index--;
             input.value = commands[index];
@@ -155,6 +154,7 @@ input.addEventListener("keydown", async function(e) {
 
     if (e.key === "ArrowDown") {
         e.preventDefault();
+
         if (index < commands.length - 1) {
             index++;
             input.value = commands[index];
@@ -166,7 +166,6 @@ input.addEventListener("keydown", async function(e) {
     }
 
     if (e.key === "Enter") {
-
         const cmd = input.value.trim();
 
         if (!cmd) return;
@@ -174,25 +173,38 @@ input.addEventListener("keydown", async function(e) {
         commands.push(cmd);
         index = commands.length;
 
-        history.innerHTML +=
-            `<div><span class="prompt">admin@macOS:~$</span> ${escapeHTML(cmd)}</div>`;
+        const line = document.createElement("div");
+        const prompt = document.createElement("span");
+        prompt.className = "prompt";
+        prompt.textContent = "admin@macOS:~$ ";
+
+        line.appendChild(prompt);
+        line.appendChild(document.createTextNode(cmd));
+        history.appendChild(line);
 
         input.value = "";
 
-        const response = await fetch("/command", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({command: cmd})
-        });
+        try {
+            const response = await fetch("/command", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({command: cmd})
+            });
 
-        const data = await response.json();
+            const data = await response.json();
 
-        if (data.clear) {
-            history.innerHTML = "";
-        } else {
+            if (data.clear) {
+                history.innerHTML = "";
+            } else {
+                const output = document.createElement("div");
+                output.className = "output";
+                output.textContent = data.output;
+                history.appendChild(output);
+            }
+        } catch (error) {
             const output = document.createElement("div");
             output.className = "output";
-            output.textContent = data.output;
+            output.textContent = "Connection error.";
             history.appendChild(output);
         }
 
@@ -200,22 +212,12 @@ input.addEventListener("keydown", async function(e) {
     }
 });
 
-function escapeHTML(text) {
-    return text.replace(/[&<>"']/g, c => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#039;"
-    })[c]);
-}
-
 document.addEventListener("click", () => input.focus());
 </script>
-
 </body>
 </html>
 """
+
 
 @app.route("/")
 def home():
@@ -224,7 +226,76 @@ def home():
 
 @app.route("/command", methods=["POST"])
 def command():
+    cmd = request.json.get("command", "").strip()
 
+    if not cmd:
+        return jsonify({"output": ""})
+
+    commands = [part.strip() for part in cmd.split("&") if part.strip()]
+
+    results = []
+
+    for current_cmd in commands:
+        parts = current_cmd.split()
+        action = parts[0].lower() if parts else ""
+
+        if action == "help":
+            output = """
+AVAILABLE COMMANDS
+
+help       Show commands
+clear      Clear terminal
+date       Show date
+time       Show time
+system     System information
+hello      Hello message
+whoami     Current user
+version    Terminal version
+echo       Print text
+pwd        Current directory
+ls         List virtual files
+"""
+
+        elif action == "clear":
+            return jsonify({"clear": True})
+
+        elif action == "date":
+            output = datetime.now().strftime("%d/%m/%Y")
+
+        elif action == "time":
+            output = datetime.now().strftime("%H:%M:%S")
+
+        elif action == "system":
+            output = (
+                f"System: {platform.system()}\n"
+                f"Version: {platform.version()}\n"
+                f"Architecture: {platform.machine()}"
+            )
+
+        elif action == "hello":
+            output = "Hello! PyTerminal is working!"
+
+        elif action == "whoami":
+            output = "admin"
+
+        elif action == "version":
+            output = "PyTerminal v1.0"
+
+        elif action == "echo":
+            output = current_cmd[5:].strip()
+
+        elif action == "pwd":
+            output = "/home/admin"
+
+        elif action == "ls":
+            output = "Desktop  Documents  Downloads  Projects"
+
+        else:
+            output = f"Command not found: {action}\nType 'help' for help."
+
+        results.append(f"$ {current_cmd}\n{output}")
+
+    return jsonify({"output": "\n\n".join(results)})
     cmd = request.json.get("command", "").strip()
     parts = cmd.split()
     action = parts[0].lower() if parts else ""
@@ -287,4 +358,27 @@ ls         List virtual files
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=False)
+
+    server = make_server("127.0.0.1", 0, app)
+    port = server.server_port
+
+    server_thread = threading.Thread(
+        target=server.serve_forever,
+        daemon=True
+    )
+    server_thread.start()
+
+    try:
+        webview.create_window(
+            "PyTerminal",
+            f"http://127.0.0.1:{port}",
+            width=1000,
+            height=700,
+            min_size=(600, 400),
+            background_color="#080b10"
+        )
+
+        webview.start()
+
+    finally:
+        server.shutdown()
