@@ -2,7 +2,6 @@ from flask import Flask, render_template_string, request, jsonify
 from datetime import datetime
 import platform
 import threading
-import webview
 from werkzeug.serving import make_server
 
 app = Flask(__name__)
